@@ -1,6 +1,6 @@
 # 更新器图标归属
 
-发行版使用 **`updater.png` / `updater.ico`**（蓝色圆角底 + 白色循环箭头），视觉语义为「刷新 / 更新」，与主程序 logo 区分。
+Windows 发行版使用 **`updater.png`**（蓝色圆角底 + 白色循环箭头），与主程序图标区分。
 
 ## Lucide `refresh-cw`（ISC）
 
@@ -8,7 +8,7 @@ Lucide 图标 **`refresh-cw`** 的 SVG 路径数据定义在 **`tools/generate_u
 
 来源：[lucide-icons/lucide](https://github.com/lucide-icons/lucide) · [refresh-cw](https://lucide.dev/icons/refresh-cw)
 
-运行生成脚本后会写入 `assets/icons/updater.svg`、`updater.png`、`updater.ico`（均不入 Git，由 CI 或本地打包前生成）。
+仓库包含 SVG 与 PNG。Windows 构建通过 `winres.json` 嵌入 PNG 和版本信息。
 
 ## ISC License
 
@@ -39,10 +39,4 @@ python -m pip install -r requirements-build.txt
 python tools/generate_updater_icons.py
 ```
 
-会写入 `assets/icons/updater.svg`、`updater.png`、`updater.ico`。CI 在 Nuitka 编译前会自动执行上述步骤。
-
-## 平台说明
-
-- **Windows**：`--windows-icon-from-ico=updater.ico`，资源管理器中可见独立图标。
-- **Linux**：`--linux-icon=updater.png`。
-- **macOS**：更新器为 standalone 控制台二进制，不打包为 `.app`；Finder 中通常仍显示通用可执行文件图标。
+仅修改原图时需要这一步。脚本同时生成可选的本地 `updater.ico`。各平台的构建和运行均无需 Python。

@@ -1,0 +1,21 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": { "0000": "updater.png" }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0409": {
+        "info": {
+          "0409": {
+            "CompanyName": "overflow65537",
+            "FileDescription": "MFW-ChainFlow Assistant update helper (sidecar)",
+            "InternalName": "MFWUpdater",
+            "OriginalFilename": "MFWUpdater.exe",
+            "ProductName": "MFW-ChainFlow Updater",
+            "LegalCopyright": "Copyright (C) overflow65537 and contributors. Licensed under MIT."
+          }
+        }
+      }
+    }
+  }
+}
