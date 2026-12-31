@@ -2,120 +2,113 @@ name: release
 
 on:
   push:
-    tags:
-      - "v*"
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号，例如 v2.0.0 或 v2.0.0-rc.1"
+        required: true
+        type: string
+      dry_run:
+        description: "仅演练，检查安装包和更新日志，不创建标签或 Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  changelog:
-    if: startsWith(github.ref, 'refs/tags/v')
-    name: Generate changelog
+  prepare:
+    name: Validate release version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      release_body: ${{ steps.git-cliff.outputs.content }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Generate a changelog
-        uses: orhun/git-cliff-action@v4
-        id: git-cliff
-        with:
-          config: cliff.toml
-          args: -vv --latest --strip header
-        env:
-          OUTPUT: CHANGES.md
-          GITHUB_REPO: ${{ github.repository }}
-
-  build:
-    name: build (${{ matrix.platform }}-${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: win, arch: x86_64, goarch: amd64, runner: windows-latest }
-          - { platform: win, arch: aarch64, goarch: arm64, runner: windows-11-arm }
-          - { platform: linux, arch: x86_64, goarch: amd64, runner: ubuntu-latest }
-          - { platform: linux, arch: aarch64, goarch: arm64, runner: ubuntu-24.04-arm }
-          - { platform: macos, arch: x86_64, goarch: amd64, runner: macos-15-intel }
-          - { platform: macos, arch: aarch64, goarch: arm64, runner: macos-latest }
-    env:
-      CGO_ENABLED: "0"
-      GOARCH: ${{ matrix.goarch }}
-      ASSET: MFWUpdater-${{ matrix.platform }}-${{ matrix.arch }}
+      version: ${{ steps.meta.outputs.version }}
+      tagged: ${{ steps.meta.outputs.tagged }}
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
-          cache: true
+          fetch-depth: 0
+          persist-credentials: false
+      - id: meta
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: bash .github/scripts/release-version.sh
 
-      - name: Check version
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
-            version="$GITHUB_REF_NAME"
-          else
-            version="v0.0.0-ci.$(git rev-parse --short HEAD)"
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          core="${version%%-*}"
-          echo "WIN_VERSION=${core#v}.0" >> "$GITHUB_ENV"
-          mkdir -p build/release
+  tests:
+    needs: prepare
+    uses: ./.github/workflows/test.yml
 
-      - name: Test
-        run: |
-          go mod verify
-          go vet ./...
-          go test ./...
+  install:
+    needs: [prepare, tests]
+    uses: ./.github/workflows/install.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
 
-      - name: Build Windows executable and resources
-        if: matrix.platform == 'win'
-        shell: pwsh
-        run: |
-          go run github.com/tc-hib/go-winres@v0.3.3 make --in assets/icons/winres.json --arch $env:GOARCH --file-version $env:WIN_VERSION --product-version $env:WIN_VERSION
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go build -trimpath -ldflags="-s -w -X main.version=$env:VERSION" -o build/MFWUpdater.exe .
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Compress-Archive -LiteralPath build/MFWUpdater.exe -DestinationPath "build/release/$env:ASSET.zip"
-
-      - name: Build Linux and macOS executables
-        if: matrix.platform != 'win'
-        shell: bash
-        run: |
-          go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o build/MFWUpdater .
-          tar -czf "build/release/$ASSET.tar.gz" -C build MFWUpdater
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.ASSET }}
-          path: build/release/*
-          if-no-files-found: error
-
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [changelog, build]
+  changelog:
+    needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      notes: ${{ steps.cliff.outputs.content }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: orhun/git-cliff-action@v4
+        id: cliff
+        with:
+          config: cliff.toml
+          args: >-
+            --strip header
+            ${{ needs.prepare.outputs.tagged == 'true' && '--current' || format('--unreleased --tag {0}', needs.prepare.outputs.version) }}
+        env:
+          GITHUB_REPO: ${{ github.repository }}
+          OUTPUT: CHANGES.md
+      - name: Preview changelog
+        run: cat CHANGES.md >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, tests, install, changelog]
+    if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && !inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: assets
+          pattern: MFWUpdater-*
+          path: assets-out
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          body: ${{ needs.changelog.outputs.release_body }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          generate_release_notes: true
-          files: assets/*
+      - name: Match the verified archives
+        working-directory: assets-out
+        env:
+          CHECKSUMS: ${{ needs.install.outputs.checksums }}
+        run: |
+          test "$(find . -type f | wc -l)" -eq 6
+          test "$(printf '%s\n' "$CHECKSUMS" | wc -l)" -eq 6
+          printf '%s\n' "$CHECKSUMS" | sha256sum --check --strict
+      - name: Publish the six assets without replacing existing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAGGED: ${{ needs.prepare.outputs.tagged }}
+          NOTES: ${{ needs.changelog.outputs.notes }}
+        run: |
+          flags=(--target "$GITHUB_SHA" --title "$VERSION" --generate-notes)
+          if [[ "$TAGGED" == true ]]; then
+            flags+=(--verify-tag)
+          fi
+          if [[ "$VERSION" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$VERSION" "${flags[@]}" --notes "$NOTES" assets-out/*

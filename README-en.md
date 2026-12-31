@@ -18,9 +18,17 @@ go vet ./...
 go build -trimpath -ldflags="-s -w" -o build/MFWUpdater .
 ```
 
-On Windows use `-o build/MFWUpdater.exe`. The [release workflow](.github/workflows/release.yml) shows how to embed the Windows icon and version information.
+On Windows use `-o build/MFWUpdater.exe`. The [build workflow](.github/workflows/install.yml) shows how to embed the Windows icon and version information.
 
 CFA packaging downloads the appropriate archive from GitHub Releases into `MFWUpdater/`. Run with `--version` for the build version or `-generate-metadata <directory>` for example metadata. Interactive recovery reapplies the latest archived package. It does not guarantee a downgrade.
+
+## CI and releases
+
+Branch pushes and pull requests targeting main trigger [tests](.github/workflows/test.yml) and [install](.github/workflows/install.yml). Both can also run manually. Tests cover Windows, Linux and macOS. Install builds x86_64 and aarch64 packages for all three systems, extracts each archive, runs a fixture update and restart, and checks the six assets. Download development builds from the install run's Artifacts section.
+
+The [release workflow](.github/workflows/release.yml) runs tests and install for the same commit, generates a changelog and verifies the archives against their SHA-256 checksums. Pushing a valid version tag starts publication. A manual run defaults to a dry run. To publish manually, select main, enter a version and clear `dry_run`. This creates the tag on the selected commit if needed. Existing releases and tags are never overwritten.
+
+Use `v2.0.0` for a stable release or `v2.0.0-rc.1` for a prerelease. Each numeric component must fit in a Windows version field (0–65535). Prereleases do not replace Latest.
 
 ## License
 
