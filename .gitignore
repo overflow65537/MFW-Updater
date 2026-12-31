@@ -7,7 +7,8 @@ __pycache__/
 .venv/
 venv/
 
-# 脚本生成的图标（来源见 tools/generate_updater_icons.py）
-assets/icons/updater.svg
+# 可选的本地图标生成和 Windows 资源编译输出
 assets/icons/updater.ico
-assets/icons/updater.png
+/rsrc_windows_*.syso
+/MFWUpdater
+/MFWUpdater.exe

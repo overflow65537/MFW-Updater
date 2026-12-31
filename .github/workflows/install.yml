@@ -1,0 +1,134 @@
+name: install
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: Validated release version, including the v prefix
+        required: true
+        type: string
+    outputs:
+      checksums:
+        description: SHA-256 of the six verified CFA archives
+        value: ${{ jobs.verify.outputs.checksums }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_type == 'branch' && github.event_name == 'push' }}
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: win, arch: x86_64, goarch: amd64, runner: windows-latest }
+          - { platform: win, arch: aarch64, goarch: arm64, runner: windows-11-arm }
+          - { platform: linux, arch: x86_64, goarch: amd64, runner: ubuntu-latest }
+          - { platform: linux, arch: aarch64, goarch: arm64, runner: ubuntu-24.04-arm }
+          - { platform: macos, arch: x86_64, goarch: amd64, runner: macos-15-intel }
+          - { platform: macos, arch: aarch64, goarch: arm64, runner: macos-latest }
+    env:
+      CGO_ENABLED: "0"
+      GOARCH: ${{ matrix.goarch }}
+      ASSET: MFWUpdater-${{ matrix.platform }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          architecture: ${{ matrix.goarch }}
+
+      - name: Set build version
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          version="${RELEASE_VERSION:-v0.0.0-ci.${GITHUB_SHA:0:12}}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          core="${version%%-*}"
+          echo "WIN_VERSION=${core#v}.0" >> "$GITHUB_ENV"
+          mkdir -p build/release build/check
+
+      - name: Build and unpack Windows ZIP
+        if: matrix.platform == 'win'
+        shell: pwsh
+        run: |
+          go run github.com/tc-hib/go-winres@v0.3.3 make --in assets/icons/winres.json --arch $env:GOARCH --file-version $env:WIN_VERSION --product-version $env:WIN_VERSION
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags="-s -w -X main.version=$env:VERSION" -o build/MFWUpdater.exe .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $archive = "build/release/$env:ASSET.zip"
+          Compress-Archive -LiteralPath build/MFWUpdater.exe -DestinationPath $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath build/check
+          if ((Get-Item build/check/MFWUpdater.exe).VersionInfo.FileVersion -ne $env:WIN_VERSION) {
+            throw "Unexpected Windows executable version"
+          }
+
+      - name: Build and unpack Unix tarball
+        if: matrix.platform != 'win'
+        shell: bash
+        env:
+          COPYFILE_DISABLE: "1"
+        run: |
+          go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o build/MFWUpdater .
+          tar -czf "build/release/$ASSET.tar.gz" -C build MFWUpdater
+          tar -xzf "build/release/$ASSET.tar.gz" -C build/check
+
+      - name: Install a fixture with the packaged updater
+        env:
+          MFW_TEST_UPDATER: build/check/MFWUpdater${{ matrix.platform == 'win' && '.exe' || '' }}
+          MFW_TEST_VERSION: ${{ env.VERSION }}
+        run: go test -count=1 -v -run '^TestUpdaterCLI$' .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: build/release/*
+          if-no-files-found: error
+          compression-level: 0
+
+  verify:
+    name: Verify CFA assets
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      checksums: ${{ steps.check.outputs.checksums }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: MFWUpdater-*
+          path: assets-out
+          merge-multiple: true
+      - name: Check filenames, archive roots and SHA-256
+        id: check
+        run: |
+          bash .github/scripts/verify-assets.sh assets-out > SHA256SUMS
+          {
+            echo 'checksums<<EOF'
+            cat SHA256SUMS
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo '### CFA release assets'
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
